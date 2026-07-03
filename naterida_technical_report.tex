@@ -1,0 +1,1091 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage[margin=1in]{geometry}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows,positioning,fit,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{enumitem}
+\usepackage{cleveref}
+\usepackage{xcolor}
+\usepackage{subcaption}
+\usepackage{listings}
+\usepackage{balance}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!70!black,
+    citecolor=blue!70!black,
+    urlcolor=blue!70!black
+}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    backgroundcolor=\color{gray!5},
+    keywordstyle=\color{blue!70!black}\bfseries,
+    commentstyle=\color{green!50!black}\itshape,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    captionpos=b
+}
+
+\newcommand{\imgplaceholder}[2]{%
+    \begin{figure}[htbp]
+        \centering
+        \fbox{\parbox{0.85\textwidth}{\centering\vspace{3cm}%
+            {\Large\color{gray}\texttt{[IMAGE PLACEHOLDER]}}\\[0.5em]%
+            {\small\color{gray!70}#2}%
+            \vspace{3cm}}}
+        \caption{#1}
+        \label{fig:#1}
+    \end{figure}
+}
+
+\newcommand{\imgplaceholderfig}[3]{%
+    \begin{figure}[htbp]
+        \centering
+        \fbox{\parbox{0.85\textwidth}{\centering\vspace{3cm}%
+            {\Large\color{gray}\texttt{[IMAGE PLACEHOLDER]}}\\[0.5em]%
+            {\small\color{gray!70}#3}%
+            \vspace{3cm}}}
+        \caption{#1}
+        \label{fig:#2}
+    \end{figure}
+}
+
+\title{%
+\textbf{Proof of Work: Semantic Segmentation and Deep Reinforcement Learning\\
+for Autonomous Agricultural Exploration}\\[0.5em]
+\large Exploratory Research Integrating U-Net Segmentation and Goal-Based\\
+Deep Q-Networks into the NATERIDA Microbots Framework
+}
+
+\author{%
+Prashanna Tiwari\thanks{tiwariprashanna391@gmail.com} \and
+Prasiddha Mainali\thanks{prasiddha.mainali2@gmail.com} \and
+Prince Kumar Mandal
+}
+
+\date{July 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This report presents exploratory research conducted as part of the NATERIDA microbots project---an AI-powered exploration robot designed for environmental monitoring, plant disease detection, and terrain exploration in agricultural and disaster-response scenarios. While the current NATERIDA architecture is built on an ESP32 microcontroller with ResNet-18 for image-level classification and OpenCV for basic computer vision tasks, this document details two \emph{proof-of-concept} investigations into advanced methodologies that the team is actively exploring for future integration: (1)~a semantic segmentation pipeline based on a U-Net convolutional neural network with auto-generated pixel-level annotations using GroundingDINO and the Segment Anything Model (SAM), and (2)~a goal-based Deep Q-Network (DQN) reinforcement learning agent---including Behavioral Cloning as a supervised baseline---for autonomous navigation in constrained environments.
+
+The segmentation pipeline uses a simulated Pioneer 3-AT robot performing random-walk exploration in a Webots physics simulator, with auto-labeling via GroundingDINO and SAM, and Albumentations-based augmentation. It achieves a validation Intersection-over-Union (IoU) of 0.4453 and Dice coefficient of 0.5497 on five-class terrain segmentation (soil, vegetation, obstacles, pedestrians, sky). The DQN agent, trained in a Pygame-based 2D simulator with potential-based reward shaping and Double-DQN target updates, achieves a 47.47\% goal success rate in navigating a spatially constrained corridor, while Behavioral Cloning demonstrates efficient imitation of a rule-based expert in continuous multi-obstacle spaces.
+
+These methodologies are not yet deployed on the physical NATERIDA hardware; rather, they represent the team's ongoing research into optimizing robot performance, autonomy, and environmental understanding. We frame these results as foundational exploratory work that will inform the transition of NATERIDA from a microcontroller-based platform to a Jetson-powered autonomous system capable of real-time perception and intelligent navigation.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=============================================================================
+\section{Introduction}
+\label{sec:introduction}
+%=============================================================================
+
+\subsection{Motivation and Background}
+
+The NATERIDA microbots project---an acronym for \emph{Navigation Transfer Intelligent Data Allocation Bot}---was conceived as a low-cost, multi-functional exploration robot designed to operate in diverse environments including farms, forests, disaster zones, and traffic corridors. The project was born from a simple but powerful vision: using robotics and AI to create real impact in communities with limited technological resources. As described on its Devpost page~\cite{naterida}, NATERIDA is ``like a mini Mars rover, but designed for Earth,'' built on an ESP32 microcontroller with off-the-shelf sensors (DHT11, MQ2, LDR, MPU6050, HC-SR04, GPS NEO-6M) and a budget under \$60.
+
+The robot performs environmental monitoring via sensor fusion, plant disease classification through a ResNet-18 convolutional neural network deployed on a companion PC, and basic computer vision tasks using OpenCV~\cite{naterida}. It streams sensor data to a web-based dashboard (HTML/CSS/JS) for remote monitoring and control, and integrates LLMs (DeepSeek API) for conversational interaction---giving the bot ``a brain and a mouth---a chatbot with legs.''
+
+However, two fundamental limitations have been identified that motivate the exploratory research presented in this report:
+
+\begin{enumerate}[leftmargin=*,label=(\roman*)]
+    \item \textbf{Compute constraints}: The ESP32's 240\,MHz dual-core processor cannot handle heavy vision tasks or onboard AI inference beyond simple classification. Vision processing is offloaded to a companion PC, limiting deployment flexibility~\cite{naterida}.
+    \item \textbf{Rule-based navigation}: Motor control relies on manual commands from the web dashboard rather than autonomous decision-making. There is no path planning, obstacle avoidance, or goal-directed behavior.
+\end{enumerate}
+
+In the broader field of robotics, autonomous navigation has historically relied on Simultaneous Localization and Mapping (SLAM) alongside algorithms like A* or Dijkstra's~\cite{thrun2005probabilistic}. However, these methods require significant computational overhead, memory, and an absolute global coordinate system---making them infeasible for ``edge robotics'' platforms with limited processing power. This has led to growing interest in reactive navigation policies powered by Machine Learning (ML), where Artificial Neural Networks (ANNs) interpret local sensor data and output direct motor velocities with high-speed inference and minimal computational cost.
+
+Similarly, while NATERIDA currently uses ResNet-18 for image-level plant disease classification, a semantic segmentation model would provide pixel-level spatial awareness---critical for path planning, obstacle avoidance, and terrain-adaptive navigation. A robot that can distinguish soil from vegetation, detect obstacles, and identify pedestrians at the pixel level can make informed navigation decisions without human intervention.
+
+\subsection{Project Scope and Objectives}
+
+This report seeks to document two proof-of-concept investigations that address these limitations:
+
+\begin{enumerate}[leftmargin=*,label=(\roman*)]
+    \item \textbf{Semantic Segmentation} (\Cref{sec:segmentation}): Moving from image-level classification to pixel-level terrain understanding using a U-Net architecture with auto-generated labels, enabling the robot to distinguish soil, vegetation, obstacles, pedestrians, and sky on a per-pixel basis.
+    \item \textbf{Reinforcement Learning for Navigation} (\Cref{sec:rl}): Implementing a goal-based Deep Q-Network agent as a proof-of-concept for autonomous navigation, demonstrating that raw sensor data can be mapped directly to motor commands through trial-and-error learning without hand-crafted heuristics. A Behavioral Cloning baseline is also presented for comparative analysis.
+\end{enumerate}
+
+We aim to answer a fundamental question relevant to NATERIDA's future: \emph{Is it more effective to teach a robot by providing it with explicit examples of good behavior (Supervised Learning), or by allowing it to learn through trial, error, and delayed rewards (Reinforcement Learning)?}
+
+\subsection{Scope and Framing}
+
+Both methodologies are presented as exploratory research---they are \textbf{not yet integrated} into the production NATERIDA architecture. The segmentation pipeline was validated in a Webots simulation environment, and the DQN agent was trained in a Pygame-based 2D simulator. These controlled experiments provide the theoretical and empirical foundation for future deployment on upgraded hardware (e.g., NVIDIA Jetson Nano) integrated into the NATERIDA platform. The objective of this report is to document the mathematical foundations, implementation details, and preliminary results of these investigations to guide the team's roadmap toward a fully autonomous exploration robot.
+
+\subsection{Contributions}
+
+This report synthesizes findings from two independent research efforts:
+
+\begin{itemize}[leftmargin=*]
+    \item A fully automated semantic segmentation pipeline (data collection $\to$ auto-labeling $\to$ training $\to$ real-time inference) with no manual annotation effort.
+    \item A comparative analysis of Behavioral Cloning and Deep Q-Networks for edge robotics navigation, with rigorous mathematical analysis of training failures and proposed mitigations.
+    \item A synthesis of both approaches within the NATERIDA framework, identifying concrete integration pathways.
+\end{itemize}
+
+\subsection{Document Structure}
+
+The remainder of this report is structured as follows. \Cref{sec:naterida} details the current NATERIDA hardware and software architecture. \Cref{sec:segmentation} presents the semantic segmentation proof-of-concept, including the U-Net architecture, auto-labeling pipeline, mathematical foundations, training configuration, and results. \Cref{sec:rl} presents the reinforcement learning proof-of-concept, including the MDP formulation, DQN architecture, Behavioral Cloning baseline, failure analysis, and experimental results. \Cref{sec:synthesis} synthesizes both approaches within the NATERIDA framework. \Cref{sec:limitations} discusses limitations, and \Cref{sec:future} outlines future work.
+
+%=============================================================================
+\section{Background: The NATERIDA Platform}
+\label{sec:naterida}
+%=============================================================================
+
+\subsection{Hardware Architecture}
+
+The NATERIDA robot is built around the ESP32 microcontroller, a dual-core Wi-Fi-capable SoC. The sensor suite includes~\cite{naterida}:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{DHT11}: Temperature and humidity monitoring for environmental data collection.
+    \item \textbf{MQ2}: Gas and smoke detection for hazard identification in disaster zones.
+    \item \textbf{LDR}: Light-dependent resistor for ambient light sensing.
+    \item \textbf{MPU6050}: 6-axis IMU (accelerometer + gyroscope) for orientation tracking. A Kalman filter library is applied to mitigate noise in pitch and yaw estimates---a significant challenge documented by the team, as raw MPU6050 values were initially ``messy''~\cite{naterida}.
+    \item \textbf{HC-SR04}: Ultrasonic distance sensor for proximity detection.
+    \item \textbf{GPS NEO-6M}: Real-time location tracking via TinyGPS++.
+\end{itemize}
+
+Mobility is provided by TT motors driven through an L298N motor driver, with power from a rechargeable Li-ion battery pack. The team documented motor overheating during long testing hours, which was mitigated by adding heat sinks and spacing out the circuit~\cite{naterida}. Wi-Fi connectivity issues during outdoor testing were addressed with reconnect loops and error handling.
+
+\imgplaceholder{fig:naterida_hardware}{NATERIDA hardware prototype showing the ESP32 microcontroller, sensor suite (DHT11, MQ2, LDR, MPU6050, HC-SR04, GPS NEO-6M), TT motors with L298N driver, and Li-ion battery pack. The modular design allows sensors to be added or removed as needed.}
+
+\subsection{Software Capabilities and Dashboard}
+
+The existing software stack includes~\cite{naterida}:
+
+\begin{itemize}[leftmargin=*]
+    \item ResNet-18 CNN for plant disease detection using computer vision and the camera attached to NATERIDA.
+    \item OpenCV for basic image processing and computer vision tasks.
+    \item LLM integration (DeepSeek API) for conversational interaction.
+    \item Web server (ESP32WebServer, ESPAsyncWebServer) for real-time sensor data visualization and robot control.
+    \item Kalman filter library for IMU data smoothing.
+    \item TinyGPS++ for GPS data parsing.
+\end{itemize}
+
+The dashboard displays sensor data live, allows remote control of the robot, motor speed adjustment, and triggering of alerts or messages. The frontend is coded in HTML/CSS/JS, with Python used for data manipulation tasks and the backend.
+
+\imgplaceholder{fig:naterida_dashboard}{NATERIDA web dashboard showing real-time sensor data visualization, motor control interface, and alert system. The dashboard streams data from the ESP32 via Wi-Fi.}
+
+\subsection{Identified Limitations}
+
+The team has documented several critical limitations that motivate the exploratory research presented in this report~\cite{naterida}:
+
+\begin{enumerate}[leftmargin=*,label=(\alph*)]
+    \item \textbf{Compute constraints}: The ESP32 cannot handle heavy vision tasks or onboard AI inference. Vision processing is offloaded to a companion PC.
+    \item \textbf{No pixel-level understanding}: Current vision is limited to image-level classification (plant disease detection) without spatial awareness of terrain composition.
+    \item \textbf{Rule-based navigation}: Motor control relies on manual commands from the web dashboard rather than autonomous decision-making.
+    \item \textbf{Single-robot operation}: No swarm coordination capability for large-scale exploration.
+    \item \textbf{Budget constraints}: With a budget of less than \$60, the team faced ``the true definition of optimization and adjustment,'' scavenging parts from various shops in Nepal~\cite{naterida}.
+\end{enumerate}
+
+These limitations define the boundaries of the current system and establish the research questions addressed by our proof-of-concept investigations.
+
+%=============================================================================
+\section{Proof of Concept I: Semantic Segmentation for Terrain Understanding}
+\label{sec:segmentation}
+%=============================================================================
+
+\subsection{Motivation}
+
+Autonomous robots operating in unstructured outdoor environments---such as farms, forests, and disaster zones---must understand the terrain they traverse. Semantic segmentation, the task of classifying every pixel in an image into predefined categories, is fundamental to this capability. A robot that can distinguish soil from vegetation, detect obstacles, and identify pedestrians can make informed navigation decisions without human intervention.
+
+While NATERIDA currently uses ResNet-18 for image-level plant disease classification, a segmentation model would provide pixel-level spatial awareness---critical for path planning, obstacle avoidance, and terrain-adaptive navigation. As stated in the segmentation paper~\cite{tiwari2026segmentation}: ``A robot that can distinguish soil from vegetation, detect obstacles, and identify pedestrians can make informed navigation decisions without human intervention.''
+
+This proof-of-concept demonstrates a complete pipeline from automated data collection to real-time inference, designed for future deployment on an upgraded NATERIDA platform with an NVIDIA Jetson compute module.
+
+\subsection{Related Work}
+
+\subsubsection{Semantic Segmentation Architectures}
+
+Semantic segmentation has evolved significantly since the introduction of Fully Convolutional Networks (FCNs) by Long et al.~\cite{long2015fcn}. The U-Net architecture, proposed by Ronneberger et al.~\cite{ronneberger2015unet} for biomedical image segmentation, introduced an encoder-decoder structure with skip connections that proved highly effective for pixel-wise classification tasks. More recent architectures include DeepLabv3+~\cite{chen2018deeplab} which uses atrous spatial pyramid pooling, and SegFormer~\cite{xie2021segformer} which employs transformer-based encoders.
+
+For this project, U-Net was chosen because of its simplicity, well-understood training dynamics, and strong performance on relatively small datasets---a practical constraint given the data collection approach.
+
+\subsubsection{Auto-Labeling with Foundation Models}
+
+Manual annotation of segmentation masks is time-consuming and error-prone. Recent work on text-prompted detection (GroundingDINO~\cite{liu2024grounding}) and universal segmentation (SAM~\cite{kirillov2023sam}) has enabled automated annotation pipelines. These tools allow researchers to generate pixel-level labels from text descriptions without manual intervention, though the quality depends on the clarity of the text prompts and the diversity of the training data for the foundation models.
+
+\subsubsection{Robots in Agricultural Settings}
+
+The NATERIDA microbots project~\cite{naterida} demonstrated a practical approach to building exploration robots on a limited budget (under \$60). Their system integrates an ESP32, multiple environmental sensors (DHT11, MQ2, LDR, MPU6050), and a ResNet-18 classifier for plant disease detection. The project highlights the gap between what is computationally feasible on microcontrollers and what is needed for advanced vision tasks---a gap that this segmentation work aims to address for future integration.
+
+\subsection{System Architecture}
+
+The overall pipeline consists of three stages: data collection, auto-labeling, and model training.
+
+\imgplaceholder{fig:webots_env}{Webots simulation environment featuring a Pioneer 3-AT robot navigating through terrain with buildings, vegetation, and pedestrians. The robot is equipped with a camera (mounted at height 0.64\,m, capturing 960$\times$720 pixel images) and 10-layer scanning lidar (mounted at height 0.34\,m, providing 360-degree range measurements) for data collection.}
+
+\imgplaceholder{fig:system_arch}{High-level system architecture showing the three-stage pipeline: Webots Simulator $\to$ Data Collection $\to$ GroundingDINO + SAM $\to$ Auto-Labeling $\to$ Albumentations Augmentation $\to$ U-Net Training $\to$ Segmentation Model.}
+
+\subsection{U-Net Architecture}
+
+The segmentation model follows the U-Net architecture proposed by Ronneberger et al.~\cite{ronneberger2015unet}, adapted for the five-class terrain segmentation task.
+
+\imgplaceholder{fig:unet_arch}{Complete U-Net architecture. The encoder (left) progressively downsamples the input through four levels of double convolutions and max pooling. The decoder (right) recovers spatial resolution through bilinear upsampling and concatenation with skip connections from the corresponding encoder level. The bottleneck at the lowest resolution (8$\times$8, 512 channels) captures the most abstract features. The final 1$\times$1 convolution maps 64 feature channels to 5 class logits. Input: 3$\times$256$\times$256; Output: 5$\times$256$\times$256.}
+
+The network follows a symmetric encoder-decoder structure with four resolution levels:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Encoder}: Each encoder block consists of two 3$\times$3 convolutions followed by batch normalization and ReLU activation. Max pooling with a 2$\times$2 kernel halves the spatial dimensions at each level while doubling the channel count: 64 $\to$ 128 $\to$ 256 $\to$ 512. The bottleneck operates at 16$\times$ downsampling with 512 channels.
+    \item \textbf{Decoder}: Bilinear upsampling restores spatial resolution, and skip connections concatenate encoder features with decoder features at the same resolution level. This allows the network to recover fine spatial details that would otherwise be lost during downsampling---a key insight of the U-Net design~\cite{ronneberger2015unet}.
+    \item \textbf{Output}: The final 1$\times$1 convolution produces per-pixel logits over the five terrain classes.
+\end{itemize}
+
+\subsection{Data Collection Module}
+
+Data is collected using Webots~\cite{michel2004webots}, an open-source robot simulation platform that provides physically accurate modeling of robots, sensors, and environments. Webots simulates rigid-body dynamics, sensor noise models, and realistic lighting, making it suitable for generating training data that approximates real-world conditions without the cost and logistical challenges of physical robot deployment.
+
+\subsubsection{Simulation Environment}
+
+The simulated world is built using Webots VRML-based world description and includes the following elements:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Terrain}: An uneven terrain surface with sandy soil texture, providing realistic ground appearance for segmentation.
+    \item \textbf{Vegetation}: A procedurally generated forest using the Webots Forest proto, creating dense tree and bush coverage.
+    \item \textbf{Structures}: A bungalow-style house proto representing man-made obstacles.
+    \item \textbf{Dynamic entities}: A pedestrian proto and an animal (horse) proto, adding dynamic elements to the scene.
+    \item \textbf{Lighting}: A textured background with directional lighting that creates realistic shadows and brightness variations.
+\end{itemize}
+
+\subsubsection{Robot Platform}
+
+The data collection robot is a Pioneer 3-AT, a four-wheel differential-drive mobile robot commonly used in research. The simulated robot is equipped with:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Camera}: A forward-facing RGB camera mounted at height 0.64\,m, capturing 960$\times$720 pixel images at the simulation timestep rate.
+    \item \textbf{Lidar}: A 10-layer scanning lidar mounted at height 0.34\,m, providing 360-degree range measurements used for obstacle avoidance during data collection.
+    \item \textbf{GPS}: A global positioning sensor for logging robot trajectory (not used in the segmentation pipeline).
+    \item \textbf{Wheels}: Four independent wheels controlled via velocity commands through an L298N-equivalent motor driver interface.
+\end{itemize}
+
+\subsubsection{Exploration Strategy}
+
+The robot employs a hybrid exploration strategy to collect diverse training images:
+
+\begin{enumerate}[leftmargin=*,label=\arabic*.]
+    \item \textbf{Random walk}: Eight movement primitives (forward, backward, sharp/gentle left/right turns, spin left/right) are sampled with a constraint that no move repeats more than twice consecutively. Each move persists for 5 seconds, and camera frames are captured every 5--10 seconds. This ensures the robot visits diverse viewpoints and terrain configurations.
+    \item \textbf{Lidar-based obstacle avoidance}: The 10-layer lidar range image is partitioned into left, center, and right sectors by dividing the 360-degree scan into three equal arcs. If the average center clearance falls below 1.0\,m, the robot executes a turning maneuver toward the clearer side (left or right), preventing collision and ensuring continuous data collection.
+\end{enumerate}
+
+This approach yielded 908 images across varied terrain including sandy ground, vegetation, buildings, pedestrians, and sky. The exploration ran for approximately 75 minutes of simulated time, with the robot covering a trajectory of several hundred meters through the environment.
+
+\subsubsection{Camera Image Pipeline}
+
+At each capture interval, the robot's camera returns a raw BGRA buffer from the Webots physics engine. The processing pipeline converts this to an RGB numpy array, writes it as a PNG file to the dataset directory, and optionally displays a live preview window (when a display server is available). The raw images retain their native 960$\times$720 resolution and are only downsampled to 256$\times$256 during training.
+
+\subsection{Auto-Labeling Module}
+
+Rather than manually annotating 908 images, a two-stage auto-labeling pipeline was employed:
+
+\begin{enumerate}[leftmargin=*,label=(\roman*)]
+    \item \textbf{GroundingDINO}~\cite{liu2024grounding} detects bounding boxes for each class using text prompts (e.g., ``sandy soil ground dirt path'' for soil, ``green vegetation tree bush plant'' for vegetation).
+    \item \textbf{SAM}~\cite{kirillov2023sam} (Segment Anything Model) generates pixel-precise masks within each detected bounding box.
+\end{enumerate}
+
+The final mask is a single-channel grayscale image where each pixel value corresponds to a class index (0--4). Heuristic fills are applied: unlabeled pixels in the lower half of the image default to soil (class 0), and unlabeled pixels in the top quarter default to sky (class 4). This process produced 888 matched image-mask pairs.
+
+\subsection{Dataset Visualization}
+
+\imgplaceholder{fig:dataset_sample}{Representative dataset sample: (a) raw 960$\times$720 camera image from the Webots simulation showing terrain with buildings, vegetation, and sky; (b) auto-generated ground-truth mask with CLAHE contrast enhancement and gamma correction ($\gamma = 0.6$) applied for visibility---brown = soil, green = vegetation, red = obstacle, blue = pedestrian, gray = sky; (c) color overlay blending the enhanced mask with the original image at $\alpha = 0.45$ for visual verification of label quality.}
+
+\subsection{Real-Time Segmentation Pipeline}
+
+Once trained, the U-Net model can process live camera feeds from the robot to produce pixel-wise terrain classification in real time. The active segmentation controller loads the trained checkpoint, initializes the U-Net in evaluation mode, and runs inference on each camera frame received from the Webots simulator.
+
+\imgplaceholder{fig:seg_dataflow}{Real-time segmentation data flow. Each camera frame passes through normalization (mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]), U-Net inference (960$\times$720 RGB $\to$ 5$\times$256$\times$256 logit tensor), class assignment via argmax ($\to$ 1$\times$256$\times$256 prediction map), and color mapping to produce a segmentation overlay. Each frame is processed independently; overlay is blended with original image at $\alpha = 0.45$.}
+
+\subsubsection{Controller Design}
+
+The active segmentation controller operates as follows during each simulation timestep:
+
+\begin{enumerate}[leftmargin=*,label=\arabic*.]
+    \item The robot continues its random exploration strategy (same as data collection), choosing movement primitives and avoiding obstacles via lidar.
+    \item At each timestep, the controller reads the camera's BGRA buffer and converts it to RGB for inference.
+    \item The frame is resized to 256$\times$256, normalized with ImageNet statistics (mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225]), and passed through the U-Net as a 1 $\times$ 3 $\times$ 256 $\times$ 256 tensor.
+    \item The model outputs a 1$\times$5$\times$256$\times$256 logit tensor. An argmax along the class dimension produces a 256 $\times$ 256 prediction map where each pixel value (0--4) corresponds to a terrain class.
+    \item The prediction map is color-coded using a fixed palette (brown = soil, green = vegetation, red = obstacle, blue = pedestrian, gray = sky) and blended with the original frame at $\alpha = 0.45$ to produce the segmentation overlay.
+    \item Two OpenCV windows are displayed side by side: the raw camera feed with status information, and the segmentation overlay with a class legend.
+\end{enumerate}
+
+This setup serves as an initial demonstration of active segmentation in simulation. While the current system does not yet use the segmentation output for navigation decisions, it validates that the trained model can process live camera feeds and produce meaningful pixel-wise classifications. In future work, the segmentation output could be used for obstacle avoidance, path planning, or terrain-adaptive navigation---moving beyond the random walk strategy used here.
+
+\imgplaceholder{fig:dual_window}{Full active segmentation interface showing both the raw camera feed (left) and the U-Net segmentation overlay (right) displayed simultaneously during Webots simulation. The left window shows the raw RGB camera feed with a text overlay indicating the current movement primitive, the number of saved frames, and the inference time in milliseconds. The right window shows the color-coded prediction overlay with a class legend in the top-left corner and inference timing at the bottom.}
+
+\subsubsection{Inference Performance}
+
+Since the simulated camera streams frames to the Python controller via the Webots API, inference runs on the host machine's GPU (NVIDIA RTX 4060) rather than onboard the robot. The U-Net processes each 256$\times$256 frame in approximately 15--30\,ms, depending on GPU load. This is fast enough for near-real-time visualization but would need optimization for a physical robot with limited compute.
+
+For deployment on edge hardware such as the NVIDIA Jetson Nano, the model could be exported to TorchScript or ONNX format and quantized to INT8 precision. The Jetson Nano's 128 CUDA cores can execute a U-Net of this size at approximately 5--10 frames per second at 256$\times$256 resolution, which is sufficient for slow-moving agricultural robots.
+
+\subsection{Mathematical Foundations}
+
+\subsubsection{Convolutional Operations}
+
+The core operation in a CNN is the discrete convolution. For a 2D input feature map $X$ and a kernel $K$ of size $k \times k$, the output at position $(i, j)$ is:
+
+\begin{equation}
+(X * K)(i, j) = \sum_{m=0}^{k-1} \sum_{n=0}^{k-1} X(i + m, j + n) \cdot K(m, n)
+\label{eq:convolution}
+\end{equation}
+
+In practice, the kernel weights $K$ are learned through backpropagation. A 3 $\times$ 3 convolution with padding 1 preserves the spatial dimensions of the input.
+
+\subsubsection{U-Net Encoder-Decoder Structure}
+
+The U-Net consists of a contracting path (encoder) and an expanding path (decoder). At each level $l$ of the encoder, the feature map $F_l$ is computed as:
+
+\begin{equation}
+F_l = \text{ReLU}\left(\text{BN}\left(\text{Conv}(F_{l-1}, W_l)\right)\right)
+\label{eq:encoder}
+\end{equation}
+
+where $\text{BN}$ denotes batch normalization and $W_l$ are the learnable weights. After each double convolution, max pooling with a 2 $\times$ 2 kernel reduces spatial dimensions by half:
+
+\begin{equation}
+F_{l+1} = \text{MaxPool}(F_l)
+\label{eq:maxpool}
+\end{equation}
+
+In the decoder, the feature map is upsampled and concatenated with the corresponding encoder feature map (skip connection):
+
+\begin{equation}
+D_l = \text{Conv}\left(\text{Concat}(U_l, F_l)\right)
+\label{eq:decoder}
+\end{equation}
+
+where $U_l$ is the upsampled feature map from the previous decoder level. The skip connections allow the decoder to recover fine spatial details lost during downsampling.
+
+\subsubsection{Cross-Entropy Loss}
+
+For a pixel-level classification problem with $C$ classes, the cross-entropy loss for a single pixel with predicted logits $z_c$ and ground-truth class $t$ is:
+
+\begin{equation}
+\mathcal{L}_{\text{CE}} = -\sum_{c=1}^{C} w_c \cdot \mathbb{I}[t = c] \cdot \log \frac{e^{z_c}}{\sum_{j=1}^{C} e^{z_j}}
+\label{eq:ce}
+\end{equation}
+
+The softmax operation $\sigma(z_c) = \frac{e^{z_c}}{\sum_j e^{z_j}}$ converts logits into a probability distribution over classes. The weights $w_c$ are computed as:
+
+\begin{equation}
+w_c = \frac{N}{C \cdot n_c}
+\label{eq:weights}
+\end{equation}
+
+where $N$ is the total number of pixels, $C$ is the number of classes (5), and $n_c$ is the number of pixels belonging to class $c$. This weighting compensates for class imbalance---for example, soil pixels vastly outnumber pedestrian pixels in the dataset.
+
+\subsubsection{Evaluation Metrics}
+
+\textbf{Intersection-over-Union (IoU)} for class $c$ measures the overlap between predicted and ground-truth regions:
+
+\begin{equation}
+\text{IoU}_c = \frac{|P_c \cap G_c|}{|P_c \cup G_c|} = \frac{\text{TP}_c}{\text{TP}_c + \text{FP}_c + \text{FN}_c}
+\label{eq:iou}
+\end{equation}
+
+where $P_c$ is the set of pixels predicted as class $c$, $G_c$ is the ground-truth set, $\text{TP}$ denotes true positives, $\text{FP}$ false positives, and $\text{FN}$ false negatives.
+
+\textbf{Dice Coefficient} is a related measure of overlap:
+
+\begin{equation}
+\text{Dice}_c = \frac{2|P_c \cap G_c|}{|P_c| + |G_c|} = \frac{2\,\text{TP}_c}{2\,\text{TP}_c + \text{FP}_c + \text{FN}_c}
+\label{eq:dice}
+\end{equation}
+
+The Dice coefficient ranges from 0 (no overlap) to 1 (perfect overlap) and is more sensitive to small regions than accuracy alone.
+
+\subsubsection{Data Augmentation as Regularization}
+
+Data augmentation applies random transformations to training samples, effectively expanding the dataset. For a transformation $\mathcal{T}$ sampled from a distribution $\mathcal{T}$, the augmented dataset becomes:
+
+\begin{equation}
+\mathcal{D}_{\text{aug}} = \{(\mathcal{T}(x_i), \mathcal{T}(y_i)) \mid (x_i, y_i) \in \mathcal{D},\; \mathcal{T} \sim \mathcal{T}\}
+\label{eq:augmentation}
+\end{equation}
+
+where both the image $x_i$ and its corresponding mask $y_i$ must undergo the same spatial transformation (e.g., rotation, flip) to maintain pixel-level alignment. Photometric transformations (brightness, contrast) are applied only to the image.
+
+\subsection{Implementation Details}
+
+\subsubsection{Software Libraries}
+
+The project relies on the following software stack, all running within a Conda environment (rl) on Python 3.10:
+
+\begin{table}[htbp]
+\centering
+\caption{Software dependencies and their roles.}
+\label{tab:sw_libs}
+\begin{tabular}{lll}
+\toprule
+\textbf{Library} & \textbf{Version} & \textbf{Purpose} \\
+\midrule
+PyTorch & 2.12.1+cu130 & Deep learning framework, GPU acceleration \\
+TorchVision & 0.27.1+cu130 & Image utilities \\
+Albumentations & 2.0.8 & Data augmentation pipeline \\
+OpenCV & 5.0.0 & Image I/O and preprocessing \\
+NumPy & 2.2.6 & Array operations \\
+Scikit-learn & 1.7.2 & Train/validation splitting \\
+SciPy & --- & Morphological mask post-processing \\
+GroundingDINO & --- & Text-prompted object detection \\
+SAM & --- & Segment Anything Model for mask generation \\
+Webots & R2025a & Physics-based robot simulation \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Hardware Resources}
+
+\begin{table}[htbp]
+\centering
+\caption{Hardware specifications for model training.}
+\label{tab:hw_specs}
+\begin{tabular}{ll}
+\toprule
+\textbf{Component} & \textbf{Specification} \\
+\midrule
+GPU & NVIDIA GeForce RTX 4060 Laptop (8\,GB VRAM) \\
+CUDA Version & 13.0 \\
+CPU & (not critical for this work) \\
+RAM & Sufficient for batch size 4 at 256$\times$256 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The RTX 4060 Laptop GPU, based on NVIDIA's Ada Lovelace architecture, provides sufficient CUDA cores and VRAM for training a standard U-Net at 256$\times$256 resolution with a batch size of 4. Training 100 epochs on 754 images completed in approximately 15--20 minutes.
+
+\subsubsection{Data Augmentation Pipeline}
+
+The training augmentation pipeline applies the following transforms in sequence with the listed probabilities:
+
+\begin{table}[htbp]
+\centering
+\caption{Data augmentation transforms applied during training.}
+\label{tab:augmentation}
+\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Transform} & \textbf{Parameters} & \textbf{Probability} \\
+\midrule
+HorizontalFlip & --- & 0.5 \\
+VerticalFlip & --- & 0.2 \\
+RandomRotate90 & --- & 0.3 \\
+Affine & translate $\pm$10\%, scale 0.8--1.2$\times$, rotate $\pm$15$^\circ$ & 0.5 \\
+RandomBrightnessContrast & brightness/contrast $\pm$0.3 & 0.5 (OneOf) \\
+CLAHE & clip\_limit=4.0 & 0.5 (OneOf) \\
+RandomGamma & gamma 70--130\% & 0.5 (OneOf) \\
+GaussNoise & --- & 0.3 (OneOf) \\
+GaussianBlur & kernel 3--5 & 0.3 (OneOf) \\
+ElasticTransform & $\alpha$=120, $\sigma$=6 & 0.2 (OneOf) \\
+GridDistortion & 5 steps, limit 0.3 & 0.2 (OneOf) \\
+OpticalDistortion & distort\_limit=0.2 & 0.2 (OneOf) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All augmentations include the corresponding mask transformation for spatial transforms, ensuring pixel-level alignment between image and mask pairs. Validation uses only normalization (mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]) with no random augmentation.
+
+\subsubsection{Training Configuration}
+
+\begin{table}[htbp]
+\centering
+\caption{Training hyperparameters.}
+\label{tab:seg_config}
+\begin{tabular}{ll}
+\toprule
+\textbf{Parameter} & \textbf{Value} \\
+\midrule
+Image resolution & 256$\times$256 \\
+Input channels & 3 (RGB) \\
+Output classes & 5 (soil, vegetation, obstacle, pedestrian, sky) \\
+Batch size & 4 \\
+Epochs & 100 \\
+Learning rate & $1 \times 10^{-4}$ (initial) \\
+LR scheduler & Cosine annealing ($\eta_{\min} = 10^{-6}$) \\
+Optimizer & AdamW (weight decay $= 10^{-5}$) \\
+Loss function & Weighted CrossEntropyLoss \\
+Train/Val split & 85\%/15\% (754/134 images) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Results and Discussion}
+
+\subsubsection{Training Progress}
+
+\begin{table}[htbp]
+\centering
+\caption{Training and validation metrics at selected epochs.}
+\label{tab:seg_results}
+\begin{tabular}{ccccc}
+\toprule
+\textbf{Epoch} & \textbf{Train Loss} & \textbf{Val Loss} & \textbf{Val IoU} & \textbf{Val Dice} \\
+\midrule
+1 & 1.3826 & 1.2112 & 0.2707 & 0.3662 \\
+5 & 1.2298 & 1.0600 & 0.3036 & 0.4087 \\
+10 & 1.1474 & 0.9291 & 0.3822 & 0.4858 \\
+25 & 1.0744 & 0.8996 & 0.3949 & 0.5033 \\
+40 & 1.0045 & 0.8516 & 0.4055 & 0.5165 \\
+50 & 0.9672 & 0.8467 & 0.3772 & 0.4912 \\
+65 & 0.9455 & 0.7993 & 0.4046 & 0.5174 \\
+75 & 0.9027 & 0.7813 & 0.4411 & 0.5497 \\
+80 & 0.8937 & 0.7699 & 0.4317 & 0.5417 \\
+100 & 0.8737 & 0.7608 & 0.4245 & 0.5379 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\imgplaceholder{fig:loss_curves}{Training and validation loss curves for the U-Net segmentation model over 100 epochs. The blue line represents training loss (decreasing from 1.38 to 0.87) and the red line represents validation loss (decreasing from 1.21 to 0.76). The curves show steady convergence without severe overfitting.}
+
+\imgplaceholder{fig:iou_dice_curves}{Validation IoU (blue) and Dice coefficient (red) curves over 100 epochs. Peak performance occurs at epoch 75 (IoU 0.4411, Dice 0.5497), after which performance plateaus or slightly degrades.}
+
+\subsubsection{Key Observations}
+
+\begin{enumerate}[leftmargin=*,label=\arabic*.]
+    \item \textbf{Steady loss decrease}: Both training and validation loss decrease consistently throughout training, indicating the model is learning without severe overfitting. The training loss drops from 1.38 to 0.87, while validation loss drops from 1.21 to 0.76.
+    \item \textbf{Peak performance at epoch 75}: The best validation IoU (0.4411) and Dice (0.5497) occur at epoch 75, after which performance plateaus or slightly degrades. The best model checkpoint is saved at this point.
+    \item \textbf{Class imbalance impact}: The class weight computation reveals significant imbalance: vegetation receives the highest weight ($3.101\times$) while sky receives the lowest ($0.128\times$). This suggests soil and sky dominate the dataset, while vegetation and obstacle classes are underrepresented.
+    \item \textbf{Moderate IoU}: An IoU of 0.4453 is moderate for a 5-class terrain segmentation task. This is expected given the dataset size (888 images), the reliance on auto-generated labels (which contain noise), and the relatively simple U-Net architecture. State-of-the-art models on benchmark datasets like Cityscapes typically achieve IoU $> 0.70$, but they are trained on tens of thousands of manually annotated images.
+\end{enumerate}
+
+\subsubsection{Comparison with NATERIDA}
+
+The NATERIDA microbots project~\cite{naterida} achieved plant disease classification using ResNet-18, which is a simpler task (image-level classification) compared to pixel-level segmentation. Our work extends the vision capabilities needed for autonomous navigation: while NATERIDA can identify \emph{what} is in an image, our segmentation model identifies \emph{where} each terrain type is located at the pixel level. The two approaches are complementary---a future system could combine disease detection with terrain segmentation for comprehensive agricultural monitoring.
+
+\subsection{Technological Benefits and Practical Applications}
+
+\subsubsection{Agricultural Robotics}
+
+Semantic segmentation enables agricultural robots to:
+\begin{itemize}[leftmargin=*]
+    \item Navigate between crop rows by identifying soil paths versus vegetation boundaries.
+    \item Detect and avoid obstacles (fences, buildings, equipment) autonomously.
+    \item Monitor crop coverage and health by analyzing vegetation pixel ratios over time.
+    \item Identify pedestrians for safety compliance in shared human-robot workspaces.
+\end{itemize}
+
+\subsubsection{Low-Cost Dataset Creation}
+
+The auto-labeling pipeline (GroundingDINO + SAM) eliminates the most expensive part of training segmentation models: manual annotation. For a research team or a student project with limited resources---similar to the NATERIDA team's constraint of a \$60 budget---this approach reduces the barrier to entry for computer vision research.
+
+\subsubsection{Scalability to Real Hardware}
+
+While this work uses a simulated robot, the trained model can be transferred to real hardware. The NATERIDA team has identified the NVIDIA Jetson Nano as a future compute platform, which is capable of running U-Net inference in real-time. The model trained in this work (approximately 31M parameters for a standard U-Net) is small enough for edge deployment with optimization techniques such as quantization or pruning.
+
+%=============================================================================
+\section{Proof of Concept II: Deep Reinforcement Learning for Autonomous Navigation}
+\label{sec:rl}
+%=============================================================================
+
+\subsection{Motivation}
+
+While the segmentation pipeline provides perceptual understanding, autonomous operation requires intelligent decision-making---the ability to navigate from a starting point to a destination without human intervention. Traditional pathfinding algorithms (A*, Dijkstra) require significant computational overhead and global coordinate systems, making them unsuitable for resource-constrained edge devices~\cite{tiwari2026dqn}.
+
+This proof-of-concept investigates whether machine learning can teach a robot to navigate using only raw sensor data, without any prior knowledge of the environment. Two distinct paradigms are explored:
+
+\begin{enumerate}[leftmargin=*,label=(\roman*)]
+    \item \textbf{Behavioral Cloning (BC)}: A supervised imitation learning framework where a multi-layer perceptron mimics a deterministic, rule-based expert controller, building upon foundational concepts introduced by Pomerleau's ALVINN~\cite{pomerleau1989alvinn}.
+    \item \textbf{Deep Q-Networks (DQN)}: A model-free reinforcement learning approach where an agent interacts natively with an unknown environment, optimizing a parameterized value function via a reward signal, utilizing architectures modernized by Mnih et al.~\cite{mnih2015human}.
+\end{enumerate}
+
+\subsection{Simulation Environments and Kinematics}
+
+To properly evaluate both learning paradigms, custom 2D simulation environments were engineered rather than relying on heavy pre-built physics engines. This allowed for total control over state observation and reward generation. The supervised learning model required a dense obstacle field to generate diverse avoidance data, while the reinforcement learning model required a constrained puzzle to test goal-seeking capabilities.
+
+\subsubsection{Environment A: Continuous Multi-Obstacle Space (Behavioral Cloning)}
+
+For the Behavioral Cloning dataset generation, a Pygame environment operates in a continuous 800 $\times$ 600 coordinate space. The environment features outer boundary walls and multiple inner geometric obstacles, including standard rectangular blocks and a hollow ``box'' structure.
+
+The robot's pose is characterized by $(x, y) \in \mathbb{R}^2$ and heading $\theta$. It perceives the world using three raycasts at angles $\theta$, $\theta + 0.5$, and $\theta - 0.5$ radians. The maximum raycasting distance is set to 200 units. To ensure neural network stability, raw distances $D_i$ are normalized as follows:
+
+\begin{equation}
+\text{Sensor}_i = 1 - \frac{D_i}{200}
+\label{eq:sensor_norm}
+\end{equation}
+
+Uniform noise $\mathcal{U}(-0.01, 0.01)$ is injected into the sensor readings to simulate real-world sensor imperfections.
+
+\imgplaceholder{fig:env_a}{Environment A: Pygame simulation of the continuous multi-obstacle space. The robot emits three raycast lines toward the surrounding rectangular obstacles used for Behavioral Cloning data collection. The environment features outer boundary walls, standard rectangular blocks, and a hollow ``box'' structure in an 800$\times$600 coordinate space.}
+
+\subsubsection{Environment B: Discrete Grid with Narrow Corridor (DQN)}
+
+For the reinforcement learning task, a 10 $\times$ 10 discrete matrix grid world was constructed. The environment is defined using binary occupancy encoding:
+
+\begin{equation}
+W_{i,j} = \begin{cases} 1 & \text{if cell } (i, j) \text{ contains an obstacle} \\ 0 & \text{if cell } (i, j) \text{ is free space} \end{cases}
+\label{eq:occupancy}
+\end{equation}
+
+To introduce a complex navigation challenge requiring spatial awareness rather than simple straight-line movement, a horizontal barrier is permanently affixed at row $y = 5$. A narrow two-cell corridor is hollowed out at the centre of the barrier to allow traversal:
+
+\begin{align}
+W_{5,x} &= 1 \quad \forall\, x \notin \{4, 5\} \label{eq:barrier} \\
+W_{5,4} &= 0, \quad W_{5,5} = 0 \label{eq:corridor}
+\end{align}
+
+\imgplaceholder{fig:env_b}{Environment B: Pygame simulation of the discrete 10$\times$10 grid world. The horizontal wall with the narrow two-cell corridor at $x \in \{4, 5\}$ is clearly visible, along with the three raycast lines used by the DQN agent. The robot and goal are initialized at random free cells.}
+
+\subsubsection{Robot Pose and Initialization}
+
+The robot's pose is not locked to the discrete grid; it operates in continuous space. The state is characterized by the tuple $(x, y, \theta)$, where $x, y \in \mathbb{R}$ are Cartesian coordinates and $\theta \in [0, 2\pi)$ is the heading angle in radians. To ensure robust training across a diverse set of starting conditions, the episode reset function initializes the robot and the goal at random coordinates within free cells, centred within the chosen cell:
+
+\begin{align}
+x_{\text{init}} &= x_{\text{grid}} + 0.5, \quad y_{\text{init}} = y_{\text{grid}} + 0.5 \label{eq:init_pos} \\
+\theta_{\text{init}} &\sim \mathcal{U}(0, 2\pi) \label{eq:init_angle}
+\end{align}
+
+\subsubsection{Raycast Sensor Physics}
+
+The robot perceives the world using a simulated form of LiDAR or ultrasonic sensing, implemented via raycasting. The agent is equipped with three rays whose angular orientations relative to the current heading $\theta$ are:
+
+\begin{equation}
+\alpha_{\text{front}} = \theta, \quad \alpha_{\text{left}} = \theta + 0.5\,\text{rad}, \quad \alpha_{\text{right}} = \theta - 0.5\,\text{rad}
+\label{eq:ray_angles}
+\end{equation}
+
+For each ray, the distance to the nearest obstacle is computed using an incremental marching algorithm with step size $\Delta = 0.5$. The ray tip's position at step $k$ advances as:
+
+\begin{equation}
+x_{k+1} = x_k + \cos(\alpha_i) \cdot \Delta, \quad y_{k+1} = y_k + \sin(\alpha_i) \cdot \Delta
+\label{eq:ray_marching}
+\end{equation}
+
+Marching terminates when the ray intersects a blocked cell. The accumulated distance $D_i = \sum \Delta$ is then normalized before being fed into the network:
+
+\begin{equation}
+\text{Normalized Sensor}_i = \frac{D_i}{\text{Max Range}}
+\label{eq:ray_norm}
+\end{equation}
+
+Both environments implement this identical raycasting model; however, their visual layouts differ significantly.
+
+\subsection{Imitation Learning: Behavioral Cloning}
+
+Behavioral Cloning (BC) frames the navigation problem as a supervised learning task. The objective is to learn a mapping function $f(\mathbf{x}) \approx \mathbf{y}$, where $\mathbf{x}$ is the state observation and $\mathbf{y}$ is the action taken by an algorithmic expert.
+
+\subsubsection{Expert Trajectory Generation}
+
+To generate training data, a hard-coded, rule-based differential-drive controller was implemented. The expert continuously drives forward with a base velocity of $v_L = 0.7$, $v_R = 0.7$, and modifies these velocities according to a strict priority hierarchy:
+
+\begin{enumerate}[leftmargin=*,label=\arabic*.]
+    \item \textbf{Corner Trap Detection (Highest Priority)}: If all three sensors detect an obstacle in close proximity ($S_{\text{front}} > 0.4 \wedge S_{\text{left}} > 0.4 \wedge S_{\text{right}} > 0.4$), the robot executes a hard pivot in place: $v_L = 0.8$, $v_R = -0.8$.
+    \item \textbf{Frontal Obstacle Avoidance}: If an obstacle is detected ahead ($S_{\text{front}} > 0.3$), the robot evaluates the side sensors and pivots away from the side with the highest proximity reading.
+    \item \textbf{Side Cushioning (Lowest Priority)}: If the robot drifts too close to a side wall ($S_{\text{left}} > 0.4$ or $S_{\text{right}} > 0.4$), it gently nudges the opposite motor to re-centre itself.
+\end{enumerate}
+
+Uniform noise $\mathcal{U}(-0.01, 0.01)$ was injected into the sensor readings during generation, and a safe-respawn mechanic was employed to avoid collecting static data during crashes. In total, 100,000 labelled state-action pairs were logged via batch logging.
+
+\subsubsection{Supervised Training Architecture}
+
+The generated dataset is processed using Pandas with an 80/20 train-validation split. The predictive model is built in PyTorch as a dense, feed-forward multi-layer perceptron (MLP). Three sensor readings serve as input and are passed through a funnelling structure of hidden layers ($32 \to 32 \to 16$ neurons) using Rectified Linear Unit (ReLU) activations to capture non-linear relationships:
+
+\begin{equation}
+f(\mathbf{x}) = \max(0, \mathbf{x})
+\label{eq:relu}
+\end{equation}
+
+The final output layer yields 2 values representing the left and right motor velocities. A Tanh activation bounds the outputs to $[-1, 1]$. Network weights are optimized using the Adam optimizer with mini-batches of size 64, minimizing the Mean Squared Error (MSE) loss:
+
+\begin{equation}
+\mathcal{L}_{\text{MSE}} = \frac{1}{N} \sum_{i=1}^{N} \left( y_{\text{expert}}^{(i)} - \hat{y}_{\text{network}}^{(i)} \right)^2
+\label{eq:mse}
+\end{equation}
+
+\imgplaceholder{fig:bc_loss}{Behavioral Cloning training vs. validation loss over 50 epochs, demonstrating smooth convergence without overfitting. The training loss (blue) and validation loss (red) decrease in parallel, indicating the model generalizes well to unseen data.}
+
+\subsection{Reinforcement Learning: Deep Q-Networks}
+
+While Behavioral Cloning is straightforward to train, its performance is strictly capped by the quality of the expert. Reinforcement Learning (RL) allows the agent to potentially surpass human-designed heuristics by maximizing an objective mathematical reward~\cite{sutton2018rl}.
+
+\subsubsection{Markov Decision Process (MDP) Formulation}
+
+The navigation task is modeled as a Markov Decision Process, defined by the tuple $\langle \mathcal{S}, \mathcal{A}, \mathcal{P}, \mathcal{R}, \gamma \rangle$.
+
+\textbf{State Space ($\mathcal{S}$)}. The observation vector fed to the neural network consists of 7 continuous, normalized variables:
+
+\begin{equation}
+\mathbf{S} = \left[ \frac{r_0}{10},\; \frac{r_1}{10},\; \frac{r_2}{10},\; \frac{d_{\text{goal}}}{14.0},\; \sin(\theta),\; \cos(\theta),\; \frac{\Delta\theta}{\pi} \right]
+\label{eq:state}
+\end{equation}
+
+Here $r_i$ are the raycast distances, $d_{\text{goal}}$ is the Euclidean distance to the goal, and $\Delta\theta$ is the relative angle between the robot's heading and the goal direction.
+
+\textbf{Action Space ($\mathcal{A}$)}. Unlike the continuous motor outputs of the BC model, the DQN agent selects from a discrete set of three actions:
+
+\begin{itemize}[leftmargin=*]
+    \item $a_0$: Translate forward (0.3 units).
+    \item $a_1$: Rotate left (+0.15\,rad) and translate forward (0.05 units).
+    \item $a_2$: Rotate right ($-0.15$\,rad) and translate forward (0.05 units).
+\end{itemize}
+
+\subsubsection{Dense Reward Shaping}
+
+A naive reward function that only grants +1 for reaching the goal creates a ``sparse reward'' problem, where the agent wanders aimlessly for thousands of episodes without receiving a useful learning signal. To solve this, potential-based dense reward shaping was implemented~\cite{ng1999policy}. At every timestep $t$, the change in Euclidean distance to the goal provides a continuous incentive gradient:
+
+\begin{equation}
+\text{shaping} = d_t - d_{t+1}
+\label{eq:shaping}
+\end{equation}
+
+The full composite reward structure is:
+
+\begin{equation}
+R = \begin{cases}
+20.0 + (T_{\max} - t) \cdot 0.05 & \text{if goal reached} \\
+-10.0 & \text{if collision} \\
+\text{shaping} + 0.02 & \text{if } a = a_0 \text{ (encourage forward motion)} \\
+\text{shaping} - 0.05 & \text{if } a \in \{a_1, a_2\} \text{ (discourage spinning)}
+\end{cases}
+\label{eq:reward}
+\end{equation}
+
+\subsubsection{The Double-DQN Architecture}
+
+The agent approximates the optimal action-value function $Q^*(\mathbf{s}, a)$ using a neural network $Q(\mathbf{s}, a; \phi)$. The Q-Network consists of fully connected linear layers ($7 \to 256 \to 256 \to 128 \to 3$) augmented with Layer Normalization and LeakyReLU (slope 0.01). Layer Normalization is crucial for stabilizing learning dynamics against the shifting distribution of continuous state inputs.
+
+An Experience Replay buffer (capacity 100,000) is used to break temporal correlations in sequential data, with random mini-batches of size 64 sampled for each training step.
+
+To mitigate the well-documented overestimation bias of standard Q-learning, a Double-DQN methodology is utilized~\cite{van2016double}. Two networks are maintained: an Online Network ($\phi$) and a Target Network ($\phi^-$). The Online Network selects the best next action; the Target Network evaluates it:
+
+\begin{equation}
+Y_t = r_t + \gamma \, Q\!\left(\mathbf{s}_{t+1}, \arg\max_{a'} Q(\mathbf{s}_{t+1}, a'; \phi);\; \phi^-\right)
+\label{eq:double_dqn}
+\end{equation}
+
+Loss is computed using the Smooth L1 (Huber) Loss, which is less sensitive to outliers than MSE:
+
+\begin{equation}
+\mathcal{L}(\phi) = \begin{cases}
+0.5 \cdot (Y_t - Q)^2 & \text{if } |Y_t - Q| < 1 \\
+|Y_t - Q| - 0.5 & \text{otherwise}
+\end{cases}
+\label{eq:huber}
+\end{equation}
+
+Target Network weights are updated smoothly at every step using Polyak averaging with $\tau = 0.005$:
+
+\begin{equation}
+\phi^- \leftarrow \tau \phi + (1 - \tau) \phi^-
+\label{eq:polyak}
+\end{equation}
+
+\subsubsection{Algorithmic Implementation}
+
+The complete training procedure, including experience replay and soft target updates, is presented in Algorithm~\ref{alg:dqn}.
+
+\begin{algorithm}[htbp]
+\caption{Double Deep Q-Network Training with Soft Target Updates}
+\label{alg:dqn}
+\begin{algorithmic}[1]
+\State Initialize replay memory $D$ to capacity 100,000
+\State Initialize online network $Q$ with random weights $\theta$
+\State Initialize target network $\hat{Q}$ with weights $\theta^- \leftarrow \theta$
+\For{episode $= 1$ to $M$}
+    \State Reset environment; obtain initial state $\mathbf{s}_1$
+    \For{$t = 1$ to $T$}
+        \State With probability $\epsilon$ select random action $a_t$; otherwise $a_t = \arg\max_a Q(\mathbf{s}_t, a; \theta)$
+        \State Execute $a_t$; observe reward $r_t$ and next state $\mathbf{s}_{t+1}$
+        \State Store transition $(\mathbf{s}_t, a_t, r_t, \mathbf{s}_{t+1})$ in $D$
+        \If{$|D| > \text{MinReplaySize}$}
+            \State Sample random minibatch $\{(\mathbf{s}_j, a_j, r_j, \mathbf{s}_{j+1})\}$ from $D$
+            \State $a'_{\max} \leftarrow \arg\max_a Q(\mathbf{s}_{j+1}, a; \theta)$
+            \State $y_j \leftarrow r_j + \gamma \hat{Q}(\mathbf{s}_{j+1}, a'_{\max}; \theta^-) \cdot (1 - \text{done})$
+            \State Gradient descent on $\text{HuberLoss}(y_j, Q(\mathbf{s}_j, a_j; \theta))$
+            \State $\theta^- \leftarrow \tau \theta + (1 - \tau) \theta^-$
+        \EndIf
+        \State $\mathbf{s}_t \leftarrow \mathbf{s}_{t+1}$
+    \EndFor
+    \State $\epsilon \leftarrow \epsilon \times 0.9999$
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Experimental Results}
+
+The Deep Q-Network was trained over 15,000 episodes. The $\epsilon$-greedy exploration rate started at 1.0 and decayed multiplicatively ($\times 0.9999$) each step, bottoming out at 0.05.
+
+\subsubsection{Summary Statistics}
+
+\begin{table}[htbp]
+\centering
+\caption{DQN Training Final Metrics (Averaged over the Final 100 Episodes).}
+\label{tab:dqn_results}
+\begin{tabular}{lc}
+\toprule
+\textbf{Metric} & \textbf{Observed Value} \\
+\midrule
+Total Training Episodes & 15,000 \\
+Mean Episodic Reward & 21.24 \\
+Goal Success Rate & 47.47\% \\
+Wall Collision Rate & 52.51\% \\
+Episode Timeout Rate & 0.03\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Learning Curves}
+
+\imgplaceholder{fig:reward_curve}{Cumulative reward vs.\ training episode. The upward trend reflects the agent's progressive discovery of higher-value state-action mappings, with visible plateaus corresponding to the failure modes analysed in \Cref{sec:failure}. The reward increases from approximately $-7$ in early training to $+21$ in the final episodes.}
+
+\imgplaceholder{fig:survival_curve}{Steps survived vs.\ training episode. An initial increase indicates prolonged collision avoidance; the subsequent decrease reflects the agent converging on the shortest path to the goal. The timeout rate drops to 0.03\% in the final episodes.}
+
+\subsection{Failure Analysis: Reward Plateaus and Vanishing TD Errors}
+\label{sec:failure}
+
+The mathematical analysis in this section reflects findings from initial failed training runs, which directly informed the robust architecture presented in \Cref{sec:rl_dqn_arch}.
+
+\subsubsection{Observed Failure Mode: Reward Plateau}
+
+A characteristic two-stage reward plateau pattern emerged during early DQN iterations:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Stage 1 --- Early training}: Cumulative reward stabilized near $-7$ to $-6$ per episode. The agent learned to spin in circles, entirely avoiding wall collisions but making no progress toward the goal.
+    \item \textbf{Stage 2 --- Mid training}: Reward stabilized near $+51$ to $+52$ per episode. The agent navigated open space competently but consistently failed to locate or pass through the narrow wall corridor.
+\end{itemize}
+
+This behavior is not a software defect. It represents a well-characterized RL failure mode in which the agent converges to a locally optimal policy within a flat reward landscape that provides no gradient incentive for further improvement:
+
+\begin{equation}
+\mathbb{E}\!\left[\sum_{t=0}^{T} \gamma^t R_t\right] \approx \text{const.} \quad \text{(no improvement across episodes)}
+\label{eq:plateau}
+\end{equation}
+
+\subsubsection{Mathematical Root Cause: Vanishing TD Error}
+
+DQN policy improvement is driven by the temporal-difference (TD) error:
+
+\begin{equation}
+\delta_t = r_t + \gamma \max_{a'} Q_{\phi^-}(\mathbf{s}_{t+1}, a') - Q_\phi(\mathbf{s}_t, a_t)
+\label{eq:td_error}
+\end{equation}
+
+The standard Q-update takes the form:
+
+\begin{equation}
+Q(\mathbf{s}, a) \leftarrow Q(\mathbf{s}, a) + \alpha \, \delta_t
+\label{eq:q_update}
+\end{equation}
+
+When the agent enters a stable loop policy (e.g., spinning infinitely), environment transitions become highly predictable and the TD error collapses to zero:
+
+\begin{equation}
+\delta_t \approx 0 \implies Q(\mathbf{s}, a) \approx Q(\mathbf{s}, a)
+\label{eq:vanishing}
+\end{equation}
+
+The network ceases to receive a useful learning signal, parameter updates become negligible, and the policy is effectively frozen.
+
+\subsubsection{Why $\epsilon$-Greedy Exploration Fails to Escape the Plateau}
+
+At the terminal decay $\epsilon = 0.05$, the agent takes random actions 5\% of the time. However, exploration rate is orthogonal to learning rate: if random actions do not lead to states with higher reward than the current policy's basin, the loss gradient remains near zero regardless:
+
+\begin{equation}
+\nabla_\phi \mathcal{L}(\phi) \approx 0 \quad \text{even under stochastic exploration}
+\label{eq:explore_fail}
+\end{equation}
+
+The agent effectively samples noise within a reward plateau rather than ascending a reward gradient.
+
+\subsubsection{Primary Failure Causes and Mitigations}
+
+\paragraph{Cause 1: Absent or Insufficient Reward Shaping.}
+
+\textbf{Problem.} A naive reward function produces large regions where $R(\mathbf{s}) \approx \text{const}$, particularly when the agent reaches a stable sub-optimal trajectory. Without a smooth incentive gradient, the Bellman update cannot distinguish ``better'' states from ``good enough'' states:
+
+\begin{equation}
+\nabla_{\mathbf{s}} R(\mathbf{s}) \approx 0 \implies \text{no learning pressure toward } \mathbf{s}^*
+\label{eq:no_gradient}
+\end{equation}
+
+\textbf{Mitigation.} The reward function was augmented with potential-based reward shaping. By injecting the differential distance $d_t - d_{t+1}$ as a per-step reward, a continuous gradient toward the goal was supplied that pulled the agent out of the spinning local minimum.
+
+\paragraph{Cause 2: Coarse or Non-Discriminative State Representation.}
+
+\textbf{Problem.} An overly simplistic observation vector may be insufficient for the network to distinguish qualitatively different environmental configurations. Two states that appear identical in observation space but differ in long-horizon value produce conflicting Q-targets, causing destructive gradient interference:
+
+\begin{equation}
+Q_\phi(\mathbf{s}^{(1)}) \approx Q_\phi(\mathbf{s}^{(2)}) \quad \text{even if } V^*(\mathbf{s}^{(1)}) \neq V^*(\mathbf{s}^{(2)})
+\label{eq:value_aliasing}
+\end{equation}
+
+\textbf{Mitigation.} The observation vector was enriched with the sine and cosine of the heading angle and the normalized relative bearing to the goal $\Delta\theta / \pi$. This augmented representation reduced value aliasing and improved credit assignment throughout training.
+
+%=============================================================================
+\section{Synthesis: Toward an Integrated Autonomous System}
+\label{sec:synthesis}
+%=============================================================================
+
+The two proof-of-concept investigations presented in this report are complementary components of a future integrated system. The segmentation pipeline provides \emph{perception} (understanding what is in the environment at the pixel level), while the DQN agent provides \emph{decision-making} (navigating toward a goal using sensor data). Together, they form the foundation for a fully autonomous exploration robot.
+
+\imgplaceholder{fig:integration_arch}{Proposed integrated architecture combining semantic segmentation, DQN navigation, and existing NATERIDA capabilities. The sensor suite (HC-SR04, MPU6050, camera) feeds into both the U-Net segmentation model and the DQN navigation agent. The segmentation output (terrain class maps) serves as additional state input for the DQN, enabling terrain-aware autonomous exploration. The existing ResNet-18 plant disease classifier and LLM integration remain as complementary modules.}
+
+\subsection{Current vs.\ Proposed Capabilities}
+
+\begin{table}[htbp]
+\centering
+\caption{Comparison of current NATERIDA capabilities and proposed additions.}
+\label{tab:comparison}
+\begin{tabular}{p{4cm}p{5cm}p{5cm}}
+\toprule
+\textbf{Capability} & \textbf{Current (ESP32)} & \textbf{Proposed (Jetson)} \\
+\midrule
+Vision & ResNet-18 (image classification) & U-Net (pixel segmentation) \\
+Navigation & Manual web control & DQN autonomous navigation \\
+Sensors & DHT11, MQ2, LDR, IMU, GPS & + Lidar, camera \\
+Compute & ESP32 (240\,MHz) & Jetson Nano (128 CUDA cores) \\
+Autonomy & Reactive (sensor-triggered) & Goal-directed (RL policy) \\
+Budget & $<$ \$60 & Jetson Nano $\sim$\$149 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Deployment Considerations}
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Compute budget}: Both models require GPU acceleration. The U-Net needs $\sim$15--30\,ms per frame; the DQN requires $\sim$1--2\,ms per inference step. A Jetson Nano can support both in real time.
+    \item \textbf{Power consumption}: The Jetson Nano draws 5--10\,W under load, requiring an upgraded battery pack from the current Li-ion configuration.
+    \item \textbf{Sim-to-real gap}: Both models were validated in simulation (Webots for segmentation, Pygame for DQN). Domain adaptation and fine-tuning on real-world data will be necessary before hardware deployment.
+    \item \textbf{Safety}: The DQN collision penalty ($-10.0$) must be augmented with hard safety constraints (emergency stop on proximity sensor threshold) for physical deployment.
+    \item \textbf{Swarm potential}: The team has identified swarm robotics as a future direction, where multiple NATERIDA bots collaboratively explore large-scale environments such as farms and disaster zones~\cite{naterida}.
+\end{itemize}
+
+%=============================================================================
+\section{Limitations}
+\label{sec:limitations}
+%=============================================================================
+
+Both proof-of-concept investigations have acknowledged limitations:
+
+\begin{enumerate}[leftmargin=*,label=(\roman*)]
+    \item \textbf{Simulated data only}: All 908 segmentation images were collected in a Webots simulator, and all DQN training occurred in a Pygame 2D simulator. The visual appearance and physical dynamics of simulated environments differ from real-world conditions (lighting, textures, weather, sensor noise). Domain adaptation or fine-tuning on real images would be necessary before deployment.
+    \item \textbf{Auto-label noise}: GroundingDINO and SAM are not perfect. Some masks contain errors---for example, misclassifying shadowed soil as obstacle, or missing small vegetation patches. This label noise limits the achievable performance ceiling.
+    \item \textbf{Moderate segmentation performance}: A validation IoU of 0.4453 means the model's predictions overlap with ground truth by less than half on average. This is insufficient for safety-critical navigation but may be acceptable for preliminary terrain assessment.
+    \item \textbf{DQN success rate}: A 47.47\% goal success rate, while demonstrating learning capacity, is not yet reliable for autonomous deployment.
+    \item \textbf{Limited class diversity}: Five terrain classes are insufficient for complex real-world agricultural scenes. Additional classes (e.g., water, gravel, mulch, different crop types) would be needed for practical deployment.
+    \item \textbf{Fixed resolution}: Segmentation images are resized to 256$\times$256, losing fine details from the original 960$\times$720 resolution. Small objects (e.g., distant pedestrians) may be lost during downsampling.
+    \item \textbf{No temporal consistency}: The segmentation model processes each frame independently. A video-based approach with temporal smoothing or recurrent architectures could improve consistency across consecutive frames.
+    \item \textbf{Single environment}: The simulator uses one fixed world configuration. The models may not generalize to different terrain types, lighting conditions, or seasons without additional data collection.
+\end{enumerate}
+
+%=============================================================================
+\section{Future Work}
+\label{sec:future}
+%=============================================================================
+
+Based on the identified limitations, the following research directions are planned:
+
+\begin{enumerate}[leftmargin=*,label=(\roman*)]
+    \item \textbf{Real-world data collection}: Deploy the Pioneer 3-AT (or a NATERIDA-style robot with a Jetson Nano) in outdoor environments to collect real images and manually refine a subset of masks for validation.
+    \item \textbf{Increased dataset diversity}: Run the Webots simulation with varied lighting (time-of-day cycle), weather conditions (rain, fog), and terrain configurations to improve generalization.
+    \item \textbf{Model architecture improvements}: Experiment with DeepLabv3+~\cite{chen2018deeplab} or SegFormer~\cite{xie2021segformer} to compare performance against the current U-Net baseline. Consider adding an attention mechanism to focus on ambiguous boundary regions.
+    \item \textbf{Higher resolution training}: Use sliding window or patch-based approaches to train at higher effective resolutions (512$\times$512 or 1024$\times$1024) without exceeding GPU memory.
+    \item \textbf{Test-time augmentation (TTA)}: Apply flips and multi-scale inference during evaluation to improve prediction quality at inference time.
+    \item \textbf{Prioritized Experience Replay (PER)}: Instead of sampling uniformly from the replay buffer, PER samples transitions based on their absolute TD error $|\delta_t|$. This focuses computational resources on transitions where the model has the most to learn---critical collisions, surprising outcomes, and rare goal arrivals---significantly accelerating convergence. Implementation requires replacing uniform sampling with a sum-tree data structure.
+    \item \textbf{Dueling DQN Architecture}: Split the network after the shared hidden layers into two streams: a state-value estimator $V(\mathbf{s})$ and an action-advantage estimator $A(\mathbf{s}, a)$. This decoupling allows the agent to learn which states are inherently valuable independently of action impact, which is particularly effective in environments where many actions yield identical outcomes (e.g., moving forward in open space).
+    \item \textbf{Continuous action spaces via DDPG or PPO}: The current framework restricts the robot to three discrete, coarse movements. Upgrading to Deep Deterministic Policy Gradient (DDPG) or Proximal Policy Optimization (PPO) would enable smooth, continuous linear and angular velocities, allowing the robot to curve around obstacles and modulate speed dynamically based on proximity to walls.
+    \item \textbf{Adaptive epsilon decay}: The current schedule applies a fixed multiplicative decay ($\epsilon \times 0.9999$) regardless of agent performance. This risks prematurely suppressing exploration before the agent has discovered goal-reaching behavior. Linking the decay rate to a moving average of episode success rates would sustain exploration precisely when the policy is still sub-optimal.
+    \item \textbf{Integration with NATERIDA}: Combine the segmentation model with NATERIDA's sensor fusion pipeline (lidar + camera) and the ResNet-18 plant disease classifier for a comprehensive agricultural monitoring system.
+    \item \textbf{Model optimization for edge deployment}: Apply quantization-aware training and TorchScript export to reduce model size and inference latency for deployment on resource-constrained devices like the Jetson Nano.
+    \item \textbf{Active learning}: Use model uncertainty to selectively annotate the most informative samples, improving performance with minimal manual labeling effort.
+    \item \textbf{Swarm coordination}: Extend the DQN framework to multi-agent settings for collaborative exploration of large-scale environments~\cite{naterida}.
+    \item \textbf{End-to-end training}: Investigate direct pixel-to-motor mapping architectures that combine segmentation and navigation into a single learned policy.
+    \item \textbf{Open-source release}: Release the NATERIDA framework and AI-robotics API to empower community-driven development~\cite{naterida}.
+\end{enumerate}
+
+%=============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+%=============================================================================
+
+This report presented two proof-of-concept investigations conducted as part of the NATERIDA microbots project, synthesizing findings from independent research on semantic segmentation and reinforcement learning for autonomous navigation.
+
+The \textbf{segmentation pipeline} demonstrated that a U-Net model trained on auto-generated pixel-level annotations (via GroundingDINO and SAM) can achieve moderate but meaningful terrain understanding (IoU 0.4453, Dice 0.5497) on five terrain classes (soil, vegetation, obstacle, pedestrian, sky) without any manual labeling effort. The pipeline was validated through real-time inference on a simulated robot's camera feed, producing live color-coded overlays that visualize the robot's terrain understanding. The approach is particularly valuable for resource-constrained teams, as it eliminates the most expensive component of segmentation model development: manual annotation.
+
+The \textbf{DQN agent} demonstrated that a reinforcement learning approach with potential-based reward shaping and Double-DQN target updates can develop complex spatial goal-seeking capabilities in constrained environments, achieving a 47.47\% success rate in navigating through a narrow corridor. The rigorous mathematical analysis of training failures---specifically the mechanics of vanishing temporal-difference errors within reward plateaus---established a principled framework for reliable RL training and directly informed the architecture improvements that enabled the final results.
+
+The \textbf{Behavioral Cloning baseline} demonstrated that a compact, three-layer MLP is highly capable of mimicking hard-coded differential drive rules, making it an effective rapid-deployment method when a competent expert algorithm is available. However, its performance is strictly capped by the expert, whereas the DQN approach showed potential to surpass human-designed heuristics.
+
+Neither methodology is yet integrated into the production NATERIDA architecture. However, these explorations establish the mathematical foundations, implementation pipelines, and empirical baselines necessary for the team's planned transition from an ESP32-based microcontroller platform to a Jetson-powered autonomous exploration system. The proposed integration architecture---combining real-time semantic segmentation for perception, DQN-based policies for navigation, and existing sensor fusion and plant disease classification capabilities---represents a concrete roadmap toward fully autonomous agricultural and disaster-response robotics.
+
+The NATERIDA team's ongoing exploration of these advanced technologies reflects a broader commitment to pushing the boundaries of what low-cost, open-source robotics can achieve. By framing this work explicitly as proof-of-concept research, we maintain intellectual honesty about the current state of integration while providing a rigorous technical foundation for future development.
+
+%=============================================================================
+\section*{Data Availability}
+%=============================================================================
+
+\begin{itemize}[leftmargin=*]
+    \item The full source code, iterative model checkpoints, exported network weights, and complete CSV datasets for the DQN navigation work are publicly available at: \url{https://github.com/dev-prashanna/Spatial_Preception}
+    \item The ResNet-18 plant disease detection models and related ML projects are available at: \url{https://github.com/dev-prashanna/ML_Projects}
+    \item The NATERIDA project page is available at: \url{https://devpost.com/software/naterida-microbots-i4bv8r}
+\end{itemize}
+
+%=============================================================================
+\begin{thebibliography}{99}
+%=============================================================================
+
+\bibitem{naterida}
+P.~Mainali, P.~Tiwari, and P.~K.~Mandal, ``NATERIDA microbots,'' \textit{Devpost}, Aug.~2025. [Online]. Available: \url{https://devpost.com/software/naterida-microbots-i4bv8r}
+
+\bibitem{tiwari2026segmentation}
+P.~Tiwari, ``Semantic segmentation for autonomous agricultural robots: A U-Net approach with auto-generated labels,'' Jul.~2026.
+
+\bibitem{tiwari2026dqn}
+P.~Tiwari, ``Autonomous edge robotics: A comparative analysis of behavioral cloning and deep Q-networks in constrained 2D environments,'' Jul.~2026.
+
+\bibitem{thrun2005probabilistic}
+S.~Thrun, W.~Burgard, and D.~Fox, \textit{Probabilistic Robotics}. MIT Press, 2005.
+
+\bibitem{pomerleau1989alvinn}
+D.~A.~Pomerleau, ``ALVINN: An autonomous land vehicle in a neural network,'' \textit{Advances in Neural Information Processing Systems}, vol.~1, 1989.
+
+\bibitem{mnih2015human}
+V.~Mnih, K.~Kavukcuoglu, D.~Silver, \textit{et~al.}, ``Human-level control through deep reinforcement learning,'' \textit{Nature}, vol.~518, no.~7540, pp.~529--533, 2015.
+
+\bibitem{sutton2018rl}
+R.~S.~Sutton and A.~G.~Barto, \textit{Reinforcement Learning: An Introduction}. MIT Press, 2018.
+
+\bibitem{ng1999policy}
+A.~Y.~Ng, D.~Harada, and S.~Russell, ``Policy invariance under reward transformations: Theory and application to reward shaping,'' in \textit{Proc. ICML}, 1999, pp.~278--287.
+
+\bibitem{van2016double}
+H.~van Hasselt, A.~Guez, and D.~Silver, ``Deep reinforcement learning with double Q-learning,'' in \textit{Proc. AAAI}, 2016, pp.~2094--2100.
+
+\bibitem{ronneberger2015unet}
+O.~Ronneberger, P.~Fischer, and T.~Brox, ``U-Net: Convolutional networks for biomedical image segmentation,'' in \textit{Proc. MICCAI}, 2015, pp.~234--241.
+
+\bibitem{long2015fcn}
+J.~Long, E.~Shelhamer, and T.~Darrell, ``Fully convolutional networks for semantic segmentation,'' in \textit{Proc. CVPR}, 2015, pp.~3431--3440.
+
+\bibitem{chen2018deeplab}
+L.-C.~Chen, Y.~Zhu, G.~Papandreou, F.~Schroff, and H.~Adam, ``Encoder-decoder with atrous separable convolution for semantic image segmentation,'' in \textit{Proc. ECCV}, 2018, pp.~801--818.
+
+\bibitem{xie2021segformer}
+E.~Xie, W.~Wang, Z.~Yu, A.~Anandkumar, J.~M.~Alvarez, and P.~Luo, ``SegFormer: Simple and efficient design for semantic segmentation with transformers,'' in \textit{Proc. NeurIPS}, 2021, pp.~12077--12090.
+
+\bibitem{liu2024grounding}
+S.~Liu, Z.~Zeng, T.~Ren, F.~Li, H.~Zhang, \textit{et~al.}, ``Grounding DINO: Marrying DINO with grounded pre-training for open-set object detection,'' in \textit{Proc. ECCV}, 2024.
+
+\bibitem{kirillov2023sam}
+A.~Kirillov, E.~Mintun, N.~Ravi, H.~Mao, C.~Rolland, \textit{et~al.}, ``Segment Anything,'' in \textit{Proc. ICCV}, 2023, pp.~4015--4026.
+
+\bibitem{michel2004webots}
+O.~Michel, ``Webots: Professional mobile robot simulation,'' \textit{Int. J. Advanced Robotic Systems}, vol.~1, no.~1, pp.~39--42, 2004.
+
+\end{thebibliography}
+
+\end{document}
